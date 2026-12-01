@@ -51,7 +51,7 @@ def validate(row: dict[str, str]) -> tuple[dict[str, object] | None, list[str]]:
         reasons.append("INVALID_DATE")
     try:
         quantity = int(row.get("quantity") or "")
-        if quantity <= 0:
+        if not 0 < quantity <= 2**63 - 1:
             reasons.append("INVALID_QUANTITY")
     except ValueError:
         quantity = 0

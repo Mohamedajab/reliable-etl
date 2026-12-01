@@ -110,3 +110,41 @@ def test_transient_failure_retries_same_file(tmp_path, monkeypatch):
     assert ingest(source, database).status == "SKIPPED"
     with sqlite3.connect(database) as connection:
         assert connection.execute("SELECT status FROM etl_run ORDER BY rowid").fetchall() == [("FAILED",), ("SUCCEEDED",)]
+
+
+@pytest.mark.parametrize("quantity,valid", [(str(2**63 - 1), True), (str(2**63), False)])
+def test_quantity_fits_sqlite_integer_range(quantity, valid):
+    clean, reasons = validate({
+        "transaction_id": "T1", "transaction_date": "2025-01-01", "customer_id": "C1",
+        "product_id": "P1", "quantity": quantity, "unit_price": "0",
+    })
+    if valid:
+        assert clean["quantity"] == 2**63 - 1
+        assert reasons == []
+    else:
+        assert clean is None
+        assert reasons == ["INVALID_QUANTITY"]
+
+
+def test_oversized_quantity_rejects_one_row_without_failing_batch(tmp_path):
+    source = tmp_path / "quantities.csv"
+    source.write_text(
+        "transaction_id,transaction_date,customer_id,product_id,quantity,unit_price\n"
+        f"bad,2025-01-01,C1,P1,{2**63},0\n"
+        "good,2025-01-01,C1,P1,1,2.00\n",
+        encoding="utf-8",
+    )
+    database = tmp_path / "reporting.db"
+
+    result = ingest(source, database)
+
+    assert result.status == "SUCCEEDED"
+    assert (result.rows_read, result.rows_accepted, result.rows_rejected) == (2, 1, 1)
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("SELECT transaction_id FROM transaction_fact").fetchall() == [
+            ("good",)
+        ]
+        assert connection.execute("SELECT reason_code FROM rejected_record").fetchall() == [
+            ("INVALID_QUANTITY",)
+        ]
+    assert ingest(source, database).status == "SKIPPED"
