@@ -110,3 +110,22 @@ def test_transient_failure_retries_same_file(tmp_path, monkeypatch):
     assert ingest(source, database).status == "SKIPPED"
     with sqlite3.connect(database) as connection:
         assert connection.execute("SELECT status FROM etl_run ORDER BY rowid").fetchall() == [("FAILED",), ("SUCCEEDED",)]
+
+
+def test_extra_values_and_oversized_quantity_are_quarantined(tmp_path):
+    source = tmp_path / "malformed.csv"
+    source.write_text(
+        "transaction_id,transaction_date,customer_id,product_id,quantity,unit_price\n"
+        "T1,2025-01-01,C1,P1,1,2.00,unexpected\n"
+        "T2,2025-01-01,C1,P1,9223372036854775808,2.00\n"
+        "T3,2025-01-01,C1,P1,1,2.00\n", encoding="utf-8"
+    )
+    database = tmp_path / "reporting.db"
+    result = ingest(source, database)
+    assert (result.rows_accepted, result.rows_rejected) == (1, 2)
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("SELECT transaction_id FROM transaction_fact").fetchall() == [("T3",)]
+        rejects = connection.execute("SELECT reason_code, raw_record FROM rejected_record ORDER BY row_number").fetchall()
+        assert rejects[0][0] == "EXTRA_VALUES"
+        assert "unexpected" in rejects[0][1]
+        assert rejects[1][0] == "INVALID_QUANTITY"

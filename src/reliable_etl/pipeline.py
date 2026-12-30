@@ -51,7 +51,7 @@ def validate(row: dict[str, str]) -> tuple[dict[str, object] | None, list[str]]:
         reasons.append("INVALID_DATE")
     try:
         quantity = int(row.get("quantity") or "")
-        if quantity <= 0:
+        if not 0 < quantity <= 2**63 - 1:
             reasons.append("INVALID_QUANTITY")
     except ValueError:
         quantity = 0
@@ -135,6 +135,15 @@ def ingest(path: Path, database: Path) -> RunResult:
                 raise ValueError(f"file header must include {sorted(REQUIRED)}")
             for row_number, row in enumerate(reader, start=2):
                 read_count += 1
+                if None in row:
+                    rejected_count += 1
+                    raw = {"fields": {key: value for key, value in row.items() if key is not None},
+                           "extra_values": row[None]}
+                    connection.execute(
+                        "INSERT INTO rejected_record(run_id,row_number,raw_record,reason_code,rejected_at) VALUES(?,?,?,?,?)",
+                        (run_id, row_number, json.dumps(raw, sort_keys=True), "EXTRA_VALUES", utc_now()),
+                    )
+                    continue
                 clean, reasons = validate(row)
                 if reasons:
                     rejected_count += 1
